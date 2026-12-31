@@ -64,8 +64,46 @@
     };
   }
 
+  function bindPreviewSize(stage, renderer, applyStyle) {
+    const shell = stage.closest('.shell');
+    let size = renderer.screen.clone();
+    function resize() {
+      if (shell.hidden) {
+        if (renderer.width !== 1 || renderer.height !== 1) {
+          renderer.resolution = 1;
+          renderer.resize(1, 1);
+        }
+        return;
+      }
+      const dpr = window.devicePixelRatio;
+      const width = renderQuality.snapToPhysicalPixel(size.width, dpr);
+      const height = renderQuality.snapToPhysicalPixel(size.height, dpr);
+      const resolution = renderQuality.computeRenderResolution(dpr);
+      if (!width || !height) return;
+      if (renderer.resolution === resolution && renderer.width === Math.round(width * resolution)
+          && renderer.height === Math.round(height * resolution)) return;
+      renderer.resolution = resolution;
+      renderer.resize(width, height);
+      applyStyle();
+    }
+    // A hidden panel reports a zero content box. Keep the last fractional
+    // measurement so returning can restore the canvas before the next frame.
+    const observer = new ResizeObserver(([{ contentRect }]) => {
+      if (shell.hidden || !contentRect.width || !contentRect.height) return;
+      size = contentRect;
+      resize();
+    });
+    observer.observe(stage);
+    const stopWatchingDpr = renderQuality.watchDisplayDpr(resize);
+    window.addEventListener('pagehide', () => {
+      observer.disconnect();
+      stopWatchingDpr();
+    }, { once: true });
+    return resize;
+  }
+
   if (typeof document === 'undefined') {
-    module.exports = { bindAssetLocation };
+    module.exports = { bindAssetLocation, bindPreviewSize };
     return;
   }
 
@@ -204,32 +242,7 @@
   let previewAnimMap = { idle: null, move: null, interact: null };
   let loadedPreviewId = null;
 
-  // clientWidth rounds fractional CSS borders at 125%/150%. Measure the
-  // content box and align both edges before doubling the backing pixels.
-  let previewSize = previewApp.screen.clone();
-  function resizePreview() {
-    const dpr = window.devicePixelRatio;
-    const width = renderQuality.snapToPhysicalPixel(previewSize.width, dpr);
-    const height = renderQuality.snapToPhysicalPixel(previewSize.height, dpr);
-    const renderer = previewApp.renderer;
-    const resolution = renderQuality.computeRenderResolution(dpr);
-    if (!width || !height) return;
-    if (renderer.resolution === resolution && renderer.width === Math.round(width * resolution)
-        && renderer.height === Math.round(height * resolution)) return;
-    renderer.resolution = resolution;
-    renderer.resize(width, height);
-    applyPreviewStyle();
-  }
-  const previewObserver = new ResizeObserver(([entry]) => {
-    previewSize = entry.contentRect;
-    resizePreview();
-  });
-  previewObserver.observe(previewStage);
-  const stopWatchingDpr = renderQuality.watchDisplayDpr(resizePreview);
-  window.addEventListener('pagehide', () => {
-    previewObserver.disconnect();
-    stopWatchingDpr();
-  }, { once: true });
+  const resizePreview = bindPreviewSize(previewStage, previewApp.renderer, applyPreviewStyle);
 
   const sidebarFooter = saveStatus.closest('.sidebar-footer');
   let saveTimer = null;
@@ -256,7 +269,7 @@
   }
 
   function applyPreviewStyle() {
-    if (!previewSpine || !currentCfg) return;
+    if (!previewSpine || !currentCfg || document.querySelector('.shell').hidden) return;
     const { width, height } = previewApp.screen;
     const bounds = previewBounds;
     const fit = Math.min((height - 16) / bounds.height, (width - 16) / bounds.width);
@@ -287,7 +300,7 @@
   const skinList = document.getElementById('skin-list');
   const skinPosition = document.getElementById('skin-position');
   let previewGroup = null;
-  const acquirePreview = createModelCache(PIXI.Assets);
+  const acquirePreview = createModelCache(PIXI.Assets, { keep: 0 });
   let previewModel;
   let previewVersion = 0;
   let deploying = false;
@@ -1249,7 +1262,9 @@
       finishTrack();
       window.arkPet.setGuide('off');
       previewApp.stop();
-    } else if (previewSpine) previewApp.start();
+    }
+    resizePreview();
+    if (!open && previewSpine) previewApp.start();
   });
   async function showFurniture() {
     await initialConfig;

@@ -44,9 +44,14 @@ class FakeWindow extends EventEmitter {
     super();
     this.options = options;
     this.webContents = Object.assign(new EventEmitter(), {
-      isDestroyed: () => false, send: event => this.events.push(event),
+      mainFrame: {}, isDestroyed: () => this.destroyed,
+      send: (event, data) => {
+        this.events.push(event);
+        if (event === 'chat:state' && data.releaseToken) this.checks.push(data.releaseToken);
+      },
     });
     this.events = [];
+    this.checks = [];
     this.setBounds(options);
   }
   setBounds(rect) { this.rect = rect; }
@@ -60,6 +65,9 @@ class FakeWindow extends EventEmitter {
   show() { this.visible = true; }
   focus() { this.focused = true; }
   hide() { this.visible = false; this.emit('hide'); }
+  confirmIdle(token, senderFrame = this.webContents.mainFrame) {
+    this.webContents.emit('ipc-message', { senderFrame }, 'chat:idle', token);
+  }
   destroy() { this.destroyed = true; this.emit('closed'); }
   async loadFile(file) { assert.equal(path.basename(file), 'chat.html'); }
 }
@@ -69,15 +77,16 @@ function setup(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'config.json');
   const configStore = new ConfigStore(file);
-  const windows = [], pauses = [];
+  const windows = [], pauses = [], hiddenOwners = [];
   let x = 960;
   class Window extends FakeWindow {
     constructor(options) { super(options); windows.push(this); }
   }
   const chat = createChatWindow(Window, {
     configStore, getAnchor: () => anchor(x, 800), setPaused: value => pauses.push(value), resizeDelay: 5,
+    onHide: () => hiddenOwners.push(chat.getContents()),
   });
-  return { chat, windows, pauses, move: value => { x = value; }, configStore,
+  return { chat, windows, pauses, hiddenOwners, move: value => { x = value; }, configStore,
     read: () => new ConfigStore(file).getAll().chatWindow };
 }
 
@@ -147,4 +156,56 @@ test('disabled chat cannot create or reopen a window, even from a stale toggle',
   chat.toggle();
   assert.equal(chat.isVisible(), false);
   assert.deepEqual(pauses, [true, false]);
+});
+
+test('only the hidden chat page can release its renderer, preserving size, pin and speech ownership', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { chat, windows, pauses, hiddenOwners } = setup(t);
+  chat.open();
+  const win = windows[0];
+  chat.setAlwaysOnTop(false);
+  win.setBounds({ width: 500, height: 410 });
+  win.emit('resize');
+  chat.close();
+  t.mock.timers.tick(29999);
+  assert.deepEqual(win.checks, []);
+  t.mock.timers.tick(1);
+  const [token] = win.checks;
+  assert.ok(token);
+  win.confirmIdle(token, {});
+  assert.equal(chat.getContents(), win.webContents);
+  win.confirmIdle(token);
+  assert.ok(win.isDestroyed());
+  assert.equal(chat.getContents(), null);
+  assert.deepEqual(hiddenOwners, [win.webContents]);
+  chat.open();
+  assert.equal(windows[1].rect.width, 500);
+  assert.equal(windows[1].rect.height, 410);
+  assert.deepEqual(windows[1].pin, [false]);
+  assert.deepEqual(pauses, [true, false, true]);
+});
+
+test('reopening cancels pending checks and invalidates delayed replies across hide cycles and quit', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { chat, windows } = setup(t);
+  chat.open();
+  const win = windows[0];
+  chat.close();
+  t.mock.timers.tick(20000);
+  chat.open();
+  t.mock.timers.tick(20000);
+  assert.deepEqual(win.checks, []);
+  chat.close();
+  t.mock.timers.tick(30000);
+  chat.open();
+  win.confirmIdle(win.checks[0]);
+  assert.ok(chat.isVisible());
+  chat.close();
+  t.mock.timers.tick(30000);
+  assert.equal(win.checks.length, 2);
+  win.confirmIdle(win.checks[0]);
+  assert.equal(chat.getContents(), win.webContents);
+  chat.quit();
+  win.confirmIdle(win.checks[1]);
+  assert.equal(chat.getContents(), win.webContents);
 });

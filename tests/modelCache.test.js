@@ -38,11 +38,11 @@ function fixture(t, opts) {
     promiseCache,
     unloaded,
     loaded,
-    acquire: createModelCache(assets, { idleMs: 100, ...opts }),
+    acquire: createModelCache(assets, opts),
   };
 }
 test('rapid changes keep the current and recent resource, including extra atlas pages', async t => {
-  const { unloaded, acquire, promiseCache } = fixture(t);
+  const { unloaded, acquire, promiseCache } = fixture(t, { idleMs: 100 });
   const a = await acquire(key('a%23skin'));
   a.release();
   const b = await acquire(key('b'));
@@ -58,7 +58,7 @@ test('rapid changes keep the current and recent resource, including extra atlas 
   c.release();
 });
 test('overlapping loads share a lease and cannot evict a displayed model', async t => {
-  const { acquire, loaded, unloaded } = fixture(t, { keep: 1, maximum: 2 });
+  const { acquire, loaded, unloaded } = fixture(t, { idleMs: 100, keep: 1, maximum: 2 });
   const [a, a2] = await Promise.all([acquire(key('a')), acquire(key('a'))]);
   a.release();
   a.release();
@@ -76,7 +76,7 @@ test('overlapping loads share a lease and cannot evict a displayed model', async
   c.release();
 });
 test('wait for eviction before loading the same address again', async t => {
-  const { acquire, assets, loaded } = fixture(t, { keep: 1 });
+  const { acquire, assets, loaded } = fixture(t, { idleMs: 100, keep: 1 });
   const a = await acquire(key('a'));
   const b = await acquire(key('b'));
   let done;
@@ -104,4 +104,38 @@ test('retry after a failed load', async t => {
   await assert.rejects(acquire(key('a')), /unavailable/);
   assets.load = load;
   (await acquire(key('a'))).release();
+});
+
+test('browsing keeps at most three models and releases unused pages after ten idle seconds', async t => {
+  const { acquire, loaded, promiseCache } = fixture(t, { keep: 0 });
+  const live = await acquire(key('live'));
+  for (const name of ['a', 'b', 'c', 'd']) (await acquire(key(name))).release();
+  await pause();
+  const models = () => Object.keys(promiseCache).filter(url => url.endsWith('.skel'));
+  assert.deepEqual(models(), [key('live'), key('c'), key('d')]);
+  t.mock.timers.tick(9999);
+  const recent = await acquire(key('c'));
+  assert.equal(loaded.length, 5);
+  t.mock.timers.tick(10000);
+  await pause();
+  assert.deepEqual(models(), [key('live'), key('c')]);
+  live.release();
+  recent.release();
+  t.mock.timers.tick(10000);
+  await pause();
+  assert.deepEqual(promiseCache, {});
+});
+
+test('a full squad can exceed the cache budget without evicting any live texture', async t => {
+  const { acquire, unloaded, promiseCache } = fixture(t, { keep: 0 });
+  const pets = await Promise.all(Array.from({ length: 12 }, (_, i) => acquire(key(i))));
+  t.mock.timers.tick(10000);
+  assert.deepEqual(unloaded, []);
+  const copy = await acquire(key(0));
+  for (const pet of pets) pet.release();
+  t.mock.timers.tick(10000);
+  await pause();
+  assert.equal(Object.keys(promiseCache).length, 4);
+  assert.ok(promiseCache[key(0)]);
+  copy.release();
 });

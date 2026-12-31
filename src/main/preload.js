@@ -115,6 +115,7 @@ contextBridge.exposeInMainWorld('arkPet', {
   setChatAlwaysOnTop: flag => ipcRenderer.send('chat:set-always-on-top', flag),
   getChatState: () => ipcRenderer.invoke('chat:get-state'),
   onChatState: cb => subscribe('chat:state', cb),
+  releaseIdleChat: token => ipcRenderer.send('chat:idle', token),
   onChatFocus: cb => subscribe('chat:focus-input', cb),
 
 

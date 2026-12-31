@@ -541,7 +541,7 @@ function setupFurnitureSettings(petLabel, acquire, onVisibility) {
     clearInterval(statusTimer);
     trialVersion++;
     statusVersion++;
-    scene.clear();
+    scene.destroy();
     desk.hidden = true;
     shell.hidden = false;
     onVisibility(false);

@@ -113,15 +113,20 @@ const FurniturePreview = (() => {
     }
 
     function ensureCanvas(width, height) {
+      const resolution = renderQuality.computeRenderResolution(window.devicePixelRatio);
       if (!app) {
         app = new PIXI.Application({ width, height, backgroundAlpha: 0, antialias: true,
-          autoDensity: true, autoStart: false,
-          resolution: renderQuality.computeRenderResolution(window.devicePixelRatio) });
+          autoDensity: true, autoStart: false, resolution });
         app.renderer.events.setTargetElement(null);
         app.ticker.maxFPS = 30;
         root.insertBefore(app.view, front);
       }
-      if (app.screen.width !== width || app.screen.height !== height) app.renderer.resize(width, height);
+      const renderer = app.renderer;
+      if (renderer.resolution !== resolution || renderer.width !== Math.round(width * resolution) ||
+          renderer.height !== Math.round(height * resolution)) {
+        renderer.resolution = resolution;
+        renderer.resize(width, height);
+      }
     }
 
     function prepare(animation, count) {
@@ -284,6 +289,12 @@ const FurniturePreview = (() => {
       root.remove();
       back.removeAttribute('src');
       front.removeAttribute('src');
+      // Reuse the context between furniture tabs, but release the large
+      // multisampled buffer while the gallery or room is in front.
+      if (app && app.renderer.width !== 1) {
+        app.renderer.resolution = 1;
+        app.renderer.resize(1, 1);
+      }
     }
 
     function destroy() {

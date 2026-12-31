@@ -34,7 +34,7 @@ function repairWalkingEyes(url, data) {
 
 // Each pet / preview window owns one loader. A skeleton pulls its atlas and
 // textures into the Pixi loader under the same encoded operator directory.
-function createModelCache(assets, { idleMs = 45000, keep = 2, maximum = 32 } = {}) {
+function createModelCache(assets, { idleMs = 10000, keep = 2, maximum = 3 } = {}) {
   // ImageBitmap can premultiply before Spine reads the page's PMA flag.
   // Let WebGL apply the page's selected alpha mode at upload instead.
   assets.setPreferences?.({ preferCreateImageBitmap: false });
@@ -74,7 +74,9 @@ function createModelCache(assets, { idleMs = 45000, keep = 2, maximum = 32 } = {
   function schedule() {
     clearTimeout(timer);
     trim(maximum);
-    if (entries.size > keep) timer = setTimeout(() => trim(keep), idleMs);
+    if (entries.size > keep && [...entries.values()].some(entry => !entry.users)) {
+      timer = setTimeout(() => trim(keep), idleMs);
+    }
   }
 
   return async function acquire(url) {

@@ -8,8 +8,8 @@ function createPetLayer(options) {
   return petScene.add(options);
 }
 
-// Layout is in CSS pixels. The original projection is anchored at the lower
-// left of each cell. Extra space between cells isolates the bilinear samples.
+// Layout is in CSS pixels. Each cell contains only its cropped buffer.
+// Extra space between cells isolates the bilinear samples.
 function packPetCells(actors, resolution, limit) {
   const order = actors.map((_, i) => i);
   const byHeight = order.slice().sort((a, b) => actors[b].extent.height - actors[a].extent.height);
@@ -109,6 +109,38 @@ function overlapsPetPose(front, left, top, right, bottom) {
   return false;
 }
 
+// Actor and HUD positions stay relative to the full logical stage. Only
+// the color buffer moves up by the number of omitted transparent rows.
+function bufferBottom(actor) {
+  return actor.bottom - (actor.extent.bottom || 0);
+}
+
+// Keep some room for movement inside the composite canvas. When a group
+// walks or falls together, pan by whole pixels instead of reallocating
+// the framebuffer. Only sustained changes in the group's span shrink it.
+function fitPetSpan(start, end, previous, now, screenWidth) {
+  const horizontal = screenWidth !== undefined;
+  const step = horizontal ? 128 : 32;
+  if (horizontal) {
+    start = Math.max(0, Math.min(start, screenWidth));
+    end = Math.max(0, Math.min(end, screenWidth));
+  }
+  let size = Math.ceil((end - start + 16) / step) * step;
+  if (horizontal) size = Math.min(size, screenWidth);
+  let shrinkAfter = 0;
+  if (previous) {
+    if (previous.size - size >= (horizontal ? 256 : 96)) shrinkAfter = previous.shrinkAfter || now + 1000;
+    if (!shrinkAfter || now < shrinkAfter) {
+      previous.shrinkAfter = shrinkAfter;
+      if (start >= previous.start && end <= previous.start + previous.size) return previous;
+      size = Math.max(previous.size, size);
+    } else shrinkAfter = 0;
+  }
+  const centered = (start + end - size) / 2;
+  const origin = Math.floor(centered / 8) * 8;
+  return { start: horizontal ? Math.max(0, origin) : origin, size, shrinkAfter };
+}
+
 // A body drawn on the shared canvas sits behind every DOM overlay. This
 // changes the stacking order only if a later body can cover an earlier HUD.
 function needsPetLayers(actors, height) {
@@ -127,8 +159,9 @@ function needsPetLayers(actors, height) {
     for (let j = i + 1; j < actors.length; j++) {
       const front = actors[j];
       const start = front.x + (front.extent.left || 0);
+      const end = bufferBottom(front);
       if (start > x + half || start + front.extent.width < x - half ||
-          front.bottom < bottom - hud.height - 32 || front.bottom - front.extent.height > bottom + 32) continue;
+          end < bottom - hud.height - 32 || end - front.extent.height > bottom + 32) continue;
       const y = bottom - front.bottom + height;
       if (overlapsPetPose(front, x - half - front.x, y - hud.height - 32,
                           x + half - front.x, y + 32)) return true;
@@ -203,6 +236,11 @@ function createPetScene(width, height) {
     dirty = true;
   }
 
+  function setPetViewport(target, extent, x, y) {
+    target.framebuffer.setViewport((x - (extent.left || 0)) * scale, (y - (extent.bottom || 0)) * scale,
+      width * scale, height * scale);
+  }
+
   // The atlas owns the scissor rectangle. Pixi can still push and pop
   // stencil masks inside it without resetting the actor's clip rectangle.
   pass.render = function (target) {
@@ -217,7 +255,7 @@ function createPetScene(width, height) {
         const { stage, extent } = actors[i];
         const { x, y } = plan.cells[i];
         gl.scissor(x * scale, y * scale, extent.width * scale, extent.height * scale);
-        target.framebuffer.setViewport((x - (extent.left || 0)) * scale, y * scale, width * scale, height * scale);
+        setPetViewport(target, extent, x, y);
         stage.render(target);
         target.batch.flush();
       }
@@ -243,26 +281,26 @@ function createPetScene(width, height) {
     return 'composite';
   }
 
-  // Bound the screen-sized surface vertically. It only grows during a drag.
+  // The final composite only needs the rectangle containing the actors.
   function fitStripe() {
-    let top = Infinity, bottom = -Infinity;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
     for (const actor of visible) {
-      top = Math.min(top, actor.bottom - actor.extent.height);
-      bottom = Math.max(bottom, actor.bottom);
+      const start = actor.x + (actor.extent.left || 0);
+      const end = bufferBottom(actor);
+      left = Math.min(left, start);
+      right = Math.max(right, start + actor.extent.width);
+      top = Math.min(top, end - actor.extent.height);
+      bottom = Math.max(bottom, end);
     }
-    if (stripe && top >= stripe.top && bottom <= stripe.bottom) {
-      // A long drag may have crossed the whole desktop. Once the band has
-      // settled, let the driver reclaim the unused rows in one resize.
-      const unused = stripe.bottom - stripe.top - (bottom - top);
-      if (unused < 96 || performance.now() < stripe.shrinkAfter) return true;
-      stripe = null;
-    }
-    top = Math.min(stripe?.top ?? Infinity, 8 * Math.floor((top - 8) / 8));
-    bottom = Math.max(stripe?.bottom ?? -Infinity, 8 * Math.ceil((bottom + 8) / 8));
-    if (Math.max(window.innerWidth, bottom - top) * dpr > limit) return false;
-    stripe = { top, bottom, shrinkAfter: performance.now() + 1000 };
-    sheet.style.top = top + 'px';
-    renderer.resize(window.innerWidth, bottom - top);
+    const now = performance.now();
+    const x = fitPetSpan(left, right, stripe?.x, now, window.innerWidth);
+    const y = fitPetSpan(top, bottom, stripe?.y, now);
+    if (x === stripe?.x && y === stripe?.y) return true;
+    if (Math.max(x.size, y.size) * dpr > limit) return false;
+    sheet.style.left = x.start + 'px';
+    sheet.style.top = y.start + 'px';
+    if (x.size !== stripe?.x.size || y.size !== stripe?.y.size) renderer.resize(x.size, y.size);
+    stripe = { x, y };
     return true;
   }
 
@@ -283,6 +321,7 @@ function createPetScene(width, height) {
     }
     sheet.style.display = 'block';
     sheet.style.top = '';
+    sheet.style.bottom = '';
     sheet.style.left = '0';
     if (mode === 'direct') {
       const actor = visible[0];
@@ -291,6 +330,7 @@ function createPetScene(width, height) {
       const e = actor.extent;
       renderer.resize(e.width, e.height);
       sheet.style.left = (e.left || 0) + 'px';
+      sheet.style.bottom = (e.bottom || 0) + 'px';
     } else if (mode === 'composite') {
       if (sheet.parentNode !== document.body) document.body.prepend(sheet);
       renderer.resolution = dpr;
@@ -329,6 +369,7 @@ function createPetScene(width, height) {
         if (canvas.height !== Math.round(e.height * scale)) canvas.height = Math.round(e.height * scale);
         canvas.style.width = e.width + 'px';
         canvas.style.left = (e.left || 0) + 'px';
+        canvas.style.bottom = (e.bottom || 0) + 'px';
         canvas.style.height = e.height + 'px';
         canvas.style.display = 'block';
         actor.copy.globalCompositeOperation = 'copy';
@@ -356,7 +397,7 @@ function createPetScene(width, height) {
     // Absolute CSS top snaps to a physical pixel, translated X does not.
     actor.bottom = renderQuality.snapToPhysicalPixel(top, dpr) + height;
     const next = petBufferExtent(model, prev, actor.clipping, width, height, dpr, scale, actor.history);
-    if (next.width !== prev?.width || next.height !== prev.height || next.left !== prev.left) {
+    if (next.width !== prev?.width || next.height !== prev.height || next.left !== prev.left || next.bottom !== prev.bottom) {
       actor.extent = next;
       dirty = true;
     }
@@ -374,7 +415,8 @@ function createPetScene(width, height) {
       }
       for (let i = 0; i < visible.length; i++) {
         const actor = visible[i];
-        output.children[i].position.set(actor.x + (actor.extent.left || 0), actor.bottom - stripe.top);
+        output.children[i].position.set(actor.x + (actor.extent.left || 0) - stripe.x.start,
+          bufferBottom(actor) - stripe.y.start);
       }
       renderer.render(output, { clear: true });
       return;
@@ -387,6 +429,7 @@ function createPetScene(width, height) {
       let x = 0, y = 0;
       if (mode === 'serial') {
         x = (actor.extent.left || 0) * scale;
+        y = (actor.extent.bottom || 0) * scale;
         renderer.render(actor.stage, { clear: true, skipUpdateTransform: true });
       } else {
         x = plan.cells[i].x * scale;
@@ -520,7 +563,7 @@ function createPetScene(width, height) {
     stage.render = function (target) {
       if (mode === 'direct' && target === renderer && !target.renderTexture.current) {
         target.projection.update(full, full, scale, true);
-        target.framebuffer.setViewport(-(actor.extent.left || 0) * scale, 0, width * scale, height * scale);
+        setPetViewport(target, actor.extent, 0, 0);
       }
       PIXI.Container.prototype.render.call(this, target);
     };
@@ -531,4 +574,4 @@ function createPetScene(width, height) {
   return { add };
 }
 
-if (typeof module !== 'undefined') module.exports = { packPetCells, planPetAtlases, preparePetSlots, needsPetLayers, checkPetTarget };
+if (typeof module !== 'undefined') module.exports = { packPetCells, planPetAtlases, preparePetSlots, fitPetSpan, needsPetLayers, checkPetTarget };

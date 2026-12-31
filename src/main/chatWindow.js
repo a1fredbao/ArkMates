@@ -1,4 +1,7 @@
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+
+const HIDDEN_IDLE_MS = 30000;
 
 function computeChatBounds({ petRect: pet, workArea: area, width = 380, height = 480, gap = 16, margin = 12 }) {
   const inset = Math.max(0, Math.min(margin, Math.floor((Math.min(area.width, area.height) - 1) / 2)));
@@ -22,6 +25,7 @@ function computeChatBounds({ petRect: pet, workArea: area, width = 380, height =
 
 function createChatWindow(BrowserWindow, { configStore, getAnchor, setPaused, onHide = () => {}, resizeDelay = 250 }) {
   let win, timer, pendingSize;
+  let releaseTimer, releaseToken;
   let quitting = false;
   let paused = false;
   const prefs = () => configStore.getAll().chatWindow;
@@ -44,9 +48,22 @@ function createChatWindow(BrowserWindow, { configStore, getAnchor, setPaused, on
     configStore.update({ chatWindow: size });
   }
   function hide() {
+    const wasPaused = paused;
     pause(false);
     flushSize();
-    onHide();
+    // A destroyed window no longer has an owner to pass to speech.cancel().
+    if (wasPaused && alive()) onHide();
+  }
+  function cancelRelease() {
+    clearTimeout(releaseTimer);
+    releaseToken = null;
+  }
+  function checkIdle() {
+    if (quitting || !alive() || isVisible() || win.isMinimized()) return;
+    // The page owns unsent input and stream state. Only accept its reply
+    // during this hidden interval, even across a quick reopen and close.
+    releaseToken = randomUUID();
+    send('chat:state', { ...getState(), releaseToken });
   }
   function close() {
     if (isVisible()) win.hide();
@@ -95,9 +112,17 @@ function createChatWindow(BrowserWindow, { configStore, getAnchor, setPaused, on
       clearTimeout(timer);
       timer = setTimeout(flushSize, resizeDelay);
     });
+    const instance = win;
     win.on('hide', () => {
       hide();
       send('chat:state', getState());
+      cancelRelease();
+      if (!quitting) releaseTimer = setTimeout(checkIdle, HIDDEN_IDLE_MS).unref();
+    });
+    win.webContents.on('ipc-message', (event, channel, token) => {
+      if (channel !== 'chat:idle' || !releaseToken || token !== releaseToken || instance !== win ||
+          !alive() || isVisible() || win.isMinimized() || event.senderFrame !== win.webContents.mainFrame) return;
+      instance.destroy();
     });
     win.on('close', event => {
       if (!quitting) {
@@ -106,10 +131,10 @@ function createChatWindow(BrowserWindow, { configStore, getAnchor, setPaused, on
       }
     });
     win.on('closed', () => {
+      cancelRelease();
       win = null;
       hide();
     });
-    const instance = win;
     win.webContents.on('did-finish-load', focusInput);
     win.webContents.on('render-process-gone', () => instance.destroy());
     win.loadFile(path.join(__dirname, '../renderer/chat.html')).catch(error => {
@@ -119,6 +144,7 @@ function createChatWindow(BrowserWindow, { configStore, getAnchor, setPaused, on
   }
   function open() {
     if (quitting || configStore.getAll().ai.chatEnabled === false) return;
+    cancelRelease();
     if (!alive()) build();
     else redock();
     win.show();
@@ -128,6 +154,7 @@ function createChatWindow(BrowserWindow, { configStore, getAnchor, setPaused, on
   }
   function quit() {
     quitting = true;
+    cancelRelease();
     hide();
   }
   return { open, close, redock, setAlwaysOnTop, getState, isVisible, send, quit,

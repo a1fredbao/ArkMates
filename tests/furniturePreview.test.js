@@ -5,6 +5,57 @@ const Furniture = require('../src/furniture');
 const { fit } = require('../src/renderer/furnitureView');
 const { sleepingHead, prepareSleepPose } = require('../src/renderer/restPose');
 
+class PreviewRenderer {
+  constructor(width, height, resolution) {
+    this.events = { setTargetElement() {} };
+    this.resolution = resolution;
+    this.resize(width, height);
+  }
+  resize(width, height) {
+    this.width = Math.round(width * this.resolution);
+    this.height = Math.round(height * this.resolution);
+    this.screen = { width, height, clone: () => ({ width, height }) };
+  }
+}
+
+test('the sidebar restores the last measured size before painting, even across delayed zero-size notifications', () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const shell = { hidden: false };
+  const stage = { closest: () => shell };
+  let measure, dprChanged, styled = 0;
+  const context = {
+    module: {}, window: { devicePixelRatio: 2, addEventListener() {} },
+    ResizeObserver: class {
+      constructor(callback) { measure = (width, height) => callback([{ contentRect: { width, height } }]); }
+      observe(target) { assert.equal(target, stage); }
+    },
+    renderQuality: {
+      ...require('../src/renderer/renderQuality'),
+      watchDisplayDpr(callback) { dprChanged = callback; },
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../src/renderer/settings'), 'utf8'), context);
+  const renderer = new PreviewRenderer(230, 140, 4);
+  const resize = context.module.exports.bindPreviewSize(stage, renderer, () => styled++);
+  measure(230.5, 139.5);
+  assert.deepEqual([renderer.width, renderer.height], [922, 558]);
+  shell.hidden = true;
+  resize();
+  measure(0, 0);
+  context.window.devicePixelRatio = 1;
+  dprChanged();
+  assert.deepEqual([renderer.width, renderer.height], [1, 1]);
+  shell.hidden = false;
+  resize();
+  assert.deepEqual([renderer.width, renderer.height], [462, 280]);
+  measure(0, 0);
+  assert.deepEqual([renderer.width, renderer.height], [462, 280]);
+  measure(240, 120);
+  assert.deepEqual([renderer.width, renderer.height], [480, 240]);
+  assert.equal(styled, 3);
+});
+
 test('single-item preview uses the desktop sleep helpers and requires a real positive-duration clip', () => {
   const desktop = require('../src/renderer/pet');
   assert.equal(desktop.prepareSleepPose, prepareSleepPose);
@@ -93,6 +144,7 @@ test('late model loads and clip switches cannot hide the canvas or release an ac
   const { promise, resolve } = Promise.withResolvers();
   const leases = new Set();
   const canvas = new Element();
+  const renderers = [], destroyed = [];
   const context = {
     module: {}, document: { createElement: () => new Element() }, console,
     window: { arkPet: { getOperatorAssets: async id => ({ id, skelUrl: id }) } },
@@ -104,11 +156,14 @@ test('late model loads and clip switches cannot hide the canvas or release an ac
     PIXI: {
       Application: class {
         view = canvas;
-        screen = { width: 450, height: 250 };
-        renderer = { events: { setTargetElement() {} } };
+        constructor({ width, height, resolution }) {
+          this.renderer = new PreviewRenderer(width, height, resolution);
+          renderers.push(this.renderer);
+        }
         ticker = {};
         stage = { addChild: actor => layers.push(actor), removeChild: actor => layers.splice(layers.indexOf(actor), 1) };
-        start() {} stop() {} destroy() {}
+        start() {} stop() {}
+        destroy(remove) { assert.equal(remove, true); destroyed.push(this.renderer); }
       },
       spine: { Spine: class {
         state = { setAnimation: (_, clip) => { this.clip = clip; } };
@@ -145,7 +200,22 @@ test('late model loads and clip switches cannot hide the canvas or release an ac
   display('new', 'sleep');
   assert.equal(canvas.hidden, false);
   assert.deepEqual(layers.map(actor => actor.clip), ['Sleep']);
+  preview.clear();
+  assert.equal(renderers[0].width, 1);
+  assert.equal(renderers[0].height, 1);
+  display('new', 'sit');
+  await flush();
+  assert.equal(renderers.length, 1);
+  assert.equal(renderers[0].width, 450);
+  assert.equal(renderers[0].height, 250);
   preview.destroy();
+  assert.deepEqual(destroyed, [renderers[0]]);
+  display('new', 'sleep');
+  await flush();
+  assert.equal(renderers.length, 2);
+  assert.deepEqual(layers.map(actor => actor.clip), ['Sleep']);
+  preview.destroy();
+  assert.deepEqual(destroyed, renderers);
   assert.equal(leases.size, 0);
   assert.equal(layers.length, 0);
 });

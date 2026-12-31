@@ -166,5 +166,8 @@
     "pixi.js": "^7.4.3",
     "pngjs": "7.0.0"
   },
-  "homepage": "https://github.com/ShangGuanPeiYin/ArkMates"
+  "homepage": "https://github.com/ShangGuanPeiYin/ArkMates",
+  "trustedDependencies": [
+    "koffi"
+  ]
 }

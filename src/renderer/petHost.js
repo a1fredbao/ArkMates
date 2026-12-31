@@ -1,6 +1,6 @@
 (function () {
   const bridge = window.petSurface;
-  const acquire = createModelCache(PIXI.Assets);
+  const acquire = createModelCache(PIXI.Assets, { keep: 0 });
   const actors = new Map();
   const template = document.getElementById('pet-template');
   const room = FurnitureView.createLayers(

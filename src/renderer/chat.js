@@ -28,6 +28,15 @@
   }
 
   let followLatest = true;
+  let releaseToken;
+  function releaseIfIdle() {
+    // The main process can restore committed messages and window preferences.
+    // Keep the page itself whenever it still owns a draft, retry or reading position.
+    if (!releaseToken || !memory || pending || failure || chatInput.value || !followLatest ||
+        speechState || speechError || document.querySelector(':popover-open')) return;
+    api.releaseIdleChat(releaseToken);
+    releaseToken = null;
+  }
   function scroll() {
     if (followLatest) chatMessages.scrollTop = chatMessages.scrollHeight;
     byId('bottom').hidden = followLatest;
@@ -61,6 +70,7 @@
     byId('speech-stop').hidden = !speechState;
     byId('action').textContent = pending ? '■ 停止' : '＋ 新对话';
     byId('action').classList.toggle('busy', !!pending);
+    releaseIfIdle();
   }
 
   function welcome() {
@@ -246,9 +256,14 @@
     timer.setAttribute('aria-label', timer.title);
     timer.textContent = timer.title;
   }
-  function setPin(state) {
+  function setChatState(state) {
     pin.setAttribute('aria-pressed', String(state.alwaysOnTop));
     pin.title = state.alwaysOnTop ? '取消置顶' : '窗口置顶';
+    if (state.visible) releaseToken = null;
+    if (state.releaseToken) {
+      releaseToken = state.releaseToken;
+      releaseIfIdle();
+    }
   }
   function setConfig(next) {
     if (config && (config.activePetId !== next.activePetId || config.operatorId !== next.operatorId)) speechError = '';
@@ -292,12 +307,12 @@
   api.onConfigChanged(setConfig);
   api.onLoreUpdated(setLore);
   api.onPomodoroTick(setTimer);
-  api.onChatState(setPin);
+  api.onChatState(setChatState);
   api.onChatFocus(() => chatInput.focus());
   globalThis.addEventListener('pagehide', () => { speechPlayer.dispose(); api.stopSpeech(); }, { once: true });
   Promise.all([
     api.getMemory().then(snapshot => { if (!memory) syncMemory(snapshot); }),
     api.getConfig().then(setConfig), api.getLoreStatus().then(setLore),
-    api.getChatState().then(setPin), api.getPomodoroState().then(setTimer),
+    api.getChatState().then(setChatState), api.getPomodoroState().then(setTimer),
   ]).catch(() => { byId('status').textContent = '对话加载失败'; });
 })();

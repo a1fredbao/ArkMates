@@ -26,6 +26,7 @@ test('physical pixel alignment and full canvas fallback for unsupported or empty
     assert.ok(width > pose.right && height > 420 - pose.y);
   }
   assert.deepEqual(buffer(pose, null, 1.33, 2.66), full);
+  assert.deepEqual(buffer(pose, null, 1.125, 2.25), full);
   assert.deepEqual(buffer({ ...pose, width: 0 }), full);
   assert.deepEqual(buffer({ ...pose, height: NaN }), full);
   assert.deepEqual(buffer({ ...pose, y: Infinity }), full);
@@ -46,6 +47,36 @@ test('left inset preserves both pixel grids and grows in either direction before
   }
   assert.deepEqual(buffer({ ...b, x: NaN }), full);
   assert.deepEqual(buffer(b, null, 1.33, 2.66), full);
+});
+
+test('trim the extra foot room on both pixel grids and grow in either vertical direction before drawing', () => {
+  const actor = { x: 90, right: 260, y: 218, bottom: 398, width: 170, height: 180 };
+  for (const dpr of [1, 1.25, 1.5, 1.75, 2]) {
+    const fit = (bounds, previous) => bufferExtent(bounds, previous, 360, 516, dpr, dpr * 2);
+    const first = fit(actor);
+    assert.deepEqual(first, { left: 72, bottom: 96, width: 208, height: 224 });
+    assert.ok(Number.isInteger(first.bottom * dpr));
+    assert.ok(Number.isInteger((516 - first.bottom - first.height) * dpr * 2));
+    const higher = fit({ ...actor, y: 188 }, first);
+    assert.deepEqual(higher, { ...first, height: 248 });
+    const lower = fit({ ...actor, bottom: 421 }, higher);
+    assert.deepEqual(lower, { ...first, bottom: 72, height: 272 });
+    assert.deepEqual(fit(actor, lower), lower);
+    assert.deepEqual(fit({ ...actor, bottom: 520 }, lower), { left: 72, width: 208, height: 344 });
+    assert.deepEqual(fit({ ...actor, bottom: NaN }, lower), { width: 360, height: 516 });
+  }
+});
+
+test('a transient low pose stays within the six-second shrink envelope', t => {
+  let time = 0;
+  t.mock.method(performance, 'now', () => time);
+  const history = {};
+  const model = { getBounds: () => ({ ...pose, x: 106, bottom: time === 1000 ? 418 : 398 }) };
+  let extent = { left: 8, width: 352, bottom: 24, height: 448 };
+  for (; time <= 6000; time += 250) {
+    extent = petBufferExtent(model, extent, false, 360, 516, 2, 4, history);
+  }
+  assert.deepEqual(extent, { left: 88, width: 176, bottom: 80, height: 192 });
 });
 
 test('shrink retains both extremes of recent poses, then a late mask resets the inset', t => {
